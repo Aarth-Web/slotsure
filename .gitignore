@@ -1,0 +1,25 @@
+# Secrets (never commit real env files or AWS keys)
+.env
+.env.*
+!.env.example
+*.pem
+
+# Python
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.coverage
+
+# Node / Next.js (for apps/dashboard)
+node_modules/
+.next/
+out/
+
+# OS & Editors
+.DS_Store
+.vscode/
+.idea/
