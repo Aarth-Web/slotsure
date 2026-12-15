@@ -1,22 +1,55 @@
-name: CI
-
-on:
-  pull_request:
-    branches: [main]
-  push:
-    branches: [main]
-
 jobs:
-  api:
+  api-ci:
     runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: apps/api
+
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: slotsure
+          POSTGRES_PASSWORD: ci_password
+          POSTGRES_DB: slotsure_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+
+    env:
+      DATABASE_URL: postgresql://slotsure:ci_password@localhost:5432/slotsure_test?sslmode=disable
+
     steps:
       - uses: actions/checkout@v4
+
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: pip install -e ".[dev]"
-      - run: ruff check src tests
-      - run: pytest
+
+      - name: Install API dependencies
+        working-directory: apps/api
+        run: pip install -e ".[dev]"
+
+      - name: Install dbmate
+        run: |
+          sudo curl -fsSL -o /usr/local/bin/dbmate \
+            https://github.com/amacneil/dbmate/releases/latest/download/dbmate-linux-amd64
+          sudo chmod +x /usr/local/bin/dbmate
+
+      - name: Run database migrations
+        run: dbmate --no-dump-schema --migrations-dir apps/api/migrations up
+
+      - name: Lint with ruff
+        working-directory: apps/api
+        run: ruff check src tests
+
+      - name: Run unit, integration, and race tests
+        working-directory: apps/api
+        run: pytest -v
+
+      - name: Smoke-test idempotent demo seed
+        working-directory: apps/api
+        run: |
+          python -m slotsure.demo.seed
+          python -m slotsure.demo.seed
