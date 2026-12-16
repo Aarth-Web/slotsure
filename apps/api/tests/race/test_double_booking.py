@@ -8,6 +8,7 @@ from slotsure.db.pool import get_connection
 
 
 def test_five_threads_double_booking(test_db):
+    # Release all workers together after each has opened its own connection.
     barrier = threading.Barrier(5, timeout=10)
     start_at = datetime(2024, 6, 3, 17, 0, tzinfo=ZoneInfo("Asia/Kolkata"))
 
@@ -27,12 +28,14 @@ def test_five_threads_double_booking(test_db):
             conn.close()
 
     with ThreadPoolExecutor(max_workers=5) as executor:
+        # Submit all identical booking attempts to the synchronized workers.
         futures = [executor.submit(attempt_booking) for _ in range(5)]
 
         successes = []
         unavailable_errors = []
         unexpected_errors = []
 
+        # Classify successful bookings, expected conflicts, and other failures.
         for future in futures:
             error = future.exception()
             if isinstance(error, SlotUnavailableError):

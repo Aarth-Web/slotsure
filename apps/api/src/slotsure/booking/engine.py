@@ -6,11 +6,11 @@ from psycopg.types.range import Range
 
 
 class SlotUnavailableError(Exception):
-    pass
+    """Raised when a requested appointment slot cannot be booked."""
 
 
 class AppointmentNotFoundError(Exception):
-    pass
+    """Raised when a confirmed appointment cannot be found for cancellation."""
 
 
 def book_slot(
@@ -22,11 +22,14 @@ def book_slot(
     start_at: datetime,
 ) -> UUID:
     """Book an appointment slot for a service."""
+    # Require timezone-aware input before calculating or persisting times.
     if start_at.tzinfo is None:
         raise ValueError("start_at must be a timezone-aware datetime.")
 
     try:
+        # Keep provider validation, availability checks, and insertion atomic.
         with conn.transaction(), conn.cursor() as cur:
+            # Step 2: Verify provider existence
             cur.execute(
                 """
                 SELECT 1
@@ -39,6 +42,7 @@ def book_slot(
             if cur.fetchone() is None:
                 raise ValueError("Provider not found.")
                 
+            # Step 3: Retrieve service duration
             cur.execute(
                 """
                 SELECT duration_minutes
@@ -52,9 +56,11 @@ def book_slot(
                 raise ValueError("Service not found.")
 
             duration_minutes = result[0]
+            # Derive the appointment end and create a half-open range.
             end_at = start_at + timedelta(minutes=duration_minutes)
             slot_range = Range(start_at, end_at, bounds="[)")
 
+            # Step 4: Check for blocked times
             cur.execute(
                 """
                 SELECT 1
@@ -69,6 +75,7 @@ def book_slot(
                     "The requested slot is unavailable due to a blocked time."
                 )
 
+            # Step 5: Insert the new appointment
             cur.execute(
                 """
                 INSERT INTO appointments
@@ -81,6 +88,7 @@ def book_slot(
             appointment_id = cur.fetchone()[0]
             return appointment_id
     except psycopg.errors.ExclusionViolation as exc:
+        # Translate the database's overlap constraint into the booking domain error.
         raise SlotUnavailableError(
             "The requested slot is unavailable due to a conflicting appointment."
         ) from exc
@@ -93,6 +101,7 @@ def cancel_appointment(
 ) -> None:
     """Cancel a confirmed appointment for a clinic."""
     with conn.transaction(), conn.cursor() as cur:
+        # Step 1: Update the appointment status to CANCELLED
         cur.execute(
             """
             UPDATE appointments
@@ -102,6 +111,7 @@ def cancel_appointment(
             """,
             (clinic_id, appointment_id),
         )
+        # Step 2: Check if the appointment was found and updated
         if cur.fetchone() is None:
             raise AppointmentNotFoundError(
                 "The appointment does not exist or is not confirmed."

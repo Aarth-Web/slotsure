@@ -25,6 +25,27 @@ services:
     expose:
       - "8000"
 
+  worker:
+    build:
+      context: ../apps/api
+    restart: unless-stopped
+    env_file: .env
+    command: ["python", "-m", "slotsure.workers.runner"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  migrate:
+    image: ghcr.io/amacneil/dbmate:latest
+    profiles: ["tools"]
+    env_file: .env
+    volumes:
+      - ../apps/api/migrations:/migrations:ro
+    command: ["--no-dump-schema", "--migrations-dir", "/migrations", "up"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+
   caddy:
     image: caddy:2-alpine
     restart: unless-stopped

@@ -11,10 +11,12 @@ CLINIC_TZ = "Asia/Kolkata"
 
 
 def seed_demo() -> None:
+    # Resolve the clinic timezone once for all seeded appointment timestamps.
     tz = ZoneInfo(CLINIC_TZ)
 
     with get_connection() as conn, conn.transaction():
         with conn.cursor() as cur:
+            # Avoid duplicating demo data when the seed script is rerun.
             cur.execute(
                 "SELECT id FROM clinics WHERE name = %s AND is_demo = TRUE",
                 (CLINIC_NAME,),
@@ -34,6 +36,7 @@ def seed_demo() -> None:
             )
             clinic_id = cur.fetchone()[0]
 
+            # Create providers and retain IDs for their schedules and bookings.
             providers = []
             for name, speciality in [
                 ("Dr. Ananya Kulkarni", "Orthopedic Physiotherapy"),
@@ -65,6 +68,7 @@ def seed_demo() -> None:
                             (clinic_id, provider_id, dow, start_t, end_t),
                         )
 
+            # Add services and retain IDs for sample appointments.
             services = []
             for name, duration, fee in [
                 ("Initial Physio Assessment", 45, 800),
@@ -81,6 +85,7 @@ def seed_demo() -> None:
                 )
                 services.append(cur.fetchone()[0])
 
+            # Add example patients used by seeded appointments.
             patients = []
             for phone, name in [
                 ("+919820100001", "Aarav Mehta"),
@@ -106,6 +111,7 @@ def seed_demo() -> None:
             day_offset = 0
 
             while working_days < 5:
+                # Advance through dates while skipping Sunday.
                 day = today + timedelta(days=day_offset)
                 day_offset += 1
                 if day.weekday() == 6:  # Skip Sunday
