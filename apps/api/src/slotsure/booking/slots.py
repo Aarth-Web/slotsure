@@ -14,6 +14,7 @@ def get_available_slots(
     service_id: UUID,
 ) -> list[tuple[datetime, datetime]]:
     """Get available slots for a clinic, provider, date, and service."""
+    # Load the clinic timezone and requested service duration.
     with conn.cursor() as cur:
         cur.execute(
             """
@@ -29,6 +30,7 @@ def get_available_slots(
             raise ValueError("Clinic or service not found.")
 
         day_of_week = target_date.weekday()
+        # Load all provider work windows for the requested weekday in time order.
         cur.execute(
             """
             SELECT start_time, end_time
@@ -42,11 +44,14 @@ def get_available_slots(
         if not provider_hours:
             return []
 
+        # Convert the clinic timezone and service length for slot construction.
         clinic_timezone = metadata[0]
+        # Use the clinic's local timezone for every candidate and query boundary.
         tz = ZoneInfo(clinic_timezone)
         duration_minutes = metadata[1]
         available_slots = []
 
+        # Generate all possible slots within the provider's available hours.
         for start_time, end_time in provider_hours:
             window_start = datetime.combine(target_date, start_time, tzinfo=tz)
             window_end = datetime.combine(target_date, end_time, tzinfo=tz)
@@ -58,9 +63,11 @@ def get_available_slots(
                 slot_start = slot_end
 
         day_start = datetime.combine(target_date, time.min, tzinfo=tz)
+        # Use the next local midnight as the exclusive end of the day window.
         day_end = day_start + timedelta(days=1)
         day_range = Range(day_start, day_end, bounds="[)")
 
+        # Filter out slots that fall within blocked times or existing appointments.
         cur.execute(
             """
             SELECT blocked_range
