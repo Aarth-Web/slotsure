@@ -1,5 +1,4 @@
 # Shared database fixtures for the API test suite.
-
 import pytest
 
 from slotsure.db.pool import get_connection
