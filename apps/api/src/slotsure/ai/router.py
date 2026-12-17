@@ -1,6 +1,7 @@
 import json
 import logging
 import os
+import time
 from typing import Any, Protocol
 
 import httpx
@@ -81,27 +82,53 @@ Safety rules:
 - When offered slots are present, interpret phrases such as "6 pm works" or "the second one" as book with preferred_time or slot_choice as appropriate.
 - Never invent providers, services, dates, times, or slot choices that are absent from the provided context."""
 
-            response = httpx.post(
-                f"https://generativelanguage.googleapis.com/v1beta/models/{self.model}:generateContent",
-                headers={"x-goog-api-key": self.api_key},
-                json={
-                    "systemInstruction": {
-                        "parts": [{"text": system_prompt}],
-                    },
-                    "contents": [
-                        {
-                            "role": "user",
-                            "parts": [{"text": message_text}],
-                        }
-                    ],
-                    "generationConfig": {
-                        "responseMimeType": "application/json",
-                        "temperature": 0.0,
-                    },
+            payload = {
+                "systemInstruction": {
+                    "parts": [{"text": system_prompt}],
                 },
-                timeout=15.0,
-            )
-            response.raise_for_status()
+                "contents": [
+                    {
+                        "role": "user",
+                        "parts": [{"text": message_text}],
+                    }
+                ],
+                "generationConfig": {
+                    "responseMimeType": "application/json",
+                },
+            }
+
+            response: httpx.Response | None = None
+            for attempt in range(2):
+                try:
+                    response = httpx.post(
+                        f"https://generativelanguage.googleapis.com/v1beta/models/{self.model}:generateContent",
+                        headers={"x-goog-api-key": self.api_key},
+                        json=payload,
+                        timeout=25.0,
+                    )
+                    if (
+                        response.status_code in {429, 500, 502, 503, 504}
+                        and attempt == 0
+                    ):
+                        logger.warning(
+                            "Gemini returned %s; retrying once",
+                            response.status_code,
+                        )
+                        time.sleep(1.0)
+                        continue
+                    break
+                except (httpx.TimeoutException, httpx.ConnectError):
+                    if attempt == 0:
+                        logger.warning("Gemini request timed out; retrying once")
+                        time.sleep(1.0)
+                        continue
+                    raise
+
+            assert response is not None
+            if response.is_error:
+                raise RuntimeError(
+                    f"Gemini API error {response.status_code}: {response.text}"
+                )
 
             raw_json = response.json()["candidates"][0]["content"]["parts"][0]["text"]
             return RouteDecision.model_validate_json(raw_json)
