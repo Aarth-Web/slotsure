@@ -4,6 +4,7 @@ import hmac
 
 from fastapi.testclient import TestClient
 
+from slotsure.ai.schemas import RouteDecision
 from slotsure.main import app
 from slotsure.workers.runner import dispatch_next_outbox, process_next_job
 
@@ -18,6 +19,13 @@ class FakeChannelAdapter:
         # Record the delivery and return a predictable provider message ID.
         self.sent.append((to_e164, body))
         return f"SM_FAKE_{len(self.sent)}"
+
+
+class FakeRouter:
+    """Deterministic router implementation for worker integration tests."""
+
+    def route(self, message_text, clinic_ctx, conversation_context):
+        return RouteDecision(intent="faq", confidence=0.95)
 
 
 def sign_twilio(url: str, params: dict[str, str], auth_token: str) -> str:
@@ -89,7 +97,7 @@ def test_worker_and_outbox_round_trip(test_db, monkeypatch):
         assert cur.fetchone()[0] == 1
 
     # Process one job, which writes the reply and queues its outbox delivery.
-    assert process_next_job(conn) is True
+    assert process_next_job(conn, router=FakeRouter()) is True
     adapter = FakeChannelAdapter()
     assert dispatch_next_outbox(conn, adapter) is True
 
@@ -98,11 +106,12 @@ def test_worker_and_outbox_round_trip(test_db, monkeypatch):
     assert dispatch_next_outbox(conn, adapter) is False
 
     # Verify the recipient/body sent and the successful delivery is recorded.
-    expected_reply = (
-        "Demo Physio Clinic received: 'Hello, I need an appointment.'. "
-        "Slot booking is being wired up next!"
-    )
-    assert adapter.sent == [("+919765482996", expected_reply)]
+    assert len(adapter.sent) == 1
+    sent_recipient, sent_body = adapter.sent[0]
+    assert sent_recipient == "+919765482996"
+    assert "Test Clinic" in sent_body
+    assert "Mon–Sat, 9:00 AM–1:00 PM & 4:00 PM–8:00 PM" in sent_body
+    assert "₹0" in sent_body
 
     with conn.cursor() as cur:
         cur.execute(
@@ -132,6 +141,14 @@ def test_worker_and_outbox_round_trip(test_db, monkeypatch):
             (test_db["clinic_id"],),
         )
         assert cur.fetchone()[0] == "DONE"
+
+    # Verify the deterministic FAQ reply includes clinic, timings, and fees.
+    assert len(adapter.sent) == 1
+    sent_recipient, sent_body = adapter.sent[0]
+    assert sent_recipient == "+919765482996"
+    assert "Test Clinic" in sent_body
+    assert "Mon–Sat, 9:00 AM–1:00 PM & 4:00 PM–8:00 PM" in sent_body
+    assert "₹0" in sent_body
 
 
 def test_webhook_rejects_invalid_signature(test_db, monkeypatch):

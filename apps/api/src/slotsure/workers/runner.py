@@ -1,9 +1,16 @@
 import logging
 import time
+from uuid import UUID
 
 import psycopg
 from psycopg.types.json import Jsonb
 
+from slotsure.ai.orchestrator import (
+    execute_decision,
+    load_clinic_context,
+    route_message,
+)
+from slotsure.ai.router import GeminiRouter, MessageRouter
 from slotsure.channels.base import ChannelAdapter
 from slotsure.channels.twilio_sandbox import TwilioSandboxAdapter
 from slotsure.db.pool import get_connection
@@ -11,9 +18,13 @@ from slotsure.db.pool import get_connection
 logger = logging.getLogger(__name__)
 
 
-def process_next_job(conn: psycopg.Connection) -> bool:
-    """Claim and process at most one due job."""
-    # Claim one due job and commit the claim before doing its work.
+def process_next_job(
+    conn: psycopg.Connection,
+    router: MessageRouter | None = None,
+) -> bool:
+    """Claim and process at most one due inbound job."""
+
+    # Transaction 1: claim one due job atomically.
     with conn.transaction(), conn.cursor() as cur:
         cur.execute(
             """
@@ -48,19 +59,21 @@ def process_next_job(conn: psycopg.Connection) -> bool:
     job_id, clinic_id, job_type, payload, attempts, max_attempts = claimed_job
 
     try:
-        # Execute the claimed job and commit all resulting records together.
+        # Transaction 2: read conversation state/context and clinic metadata.
         with conn.transaction(), conn.cursor() as cur:
             if job_type != "PROCESS_INBOUND_MESSAGE":
                 raise ValueError(f"Unknown job type: {job_type}")
 
+            active_router = router if router is not None else GeminiRouter()
+
             conversation_id = payload["conversation_id"]
+            patient_id = payload["patient_id"]
             phone_e164 = payload["phone_e164"]
             body = payload["body"]
 
-            # Read the conversation state before deciding whether an auto-reply is safe.
             cur.execute(
                 """
-                SELECT state
+                SELECT state, context_json
                 FROM conversations
                 WHERE clinic_id = %s AND id = %s
                 """,
@@ -70,9 +83,8 @@ def process_next_job(conn: psycopg.Connection) -> bool:
             if conversation_row is None:
                 raise ValueError("Conversation not found for inbound message job")
 
-            state = conversation_row[0]
+            state, context_json = conversation_row
             if state == "HUMAN_HANDOFF":
-                # A human owns this chat, so finish the job without sending a reply.
                 cur.execute(
                     """
                     UPDATE jobs
@@ -82,28 +94,46 @@ def process_next_job(conn: psycopg.Connection) -> bool:
                     (job_id,),
                 )
                 return True
-
             if state != "ACTIVE":
                 raise ValueError(f"Cannot process conversation in state: {state}")
 
-            # Use a placeholder response until the booking flow is connected.
-            reply_text = (
-                f"Demo Physio Clinic received: '{body}'. "
-                "Slot booking is being wired up next!"
-            )
+            conv_context = dict(context_json or {})
+            clinic_ctx = load_clinic_context(conn, clinic_id)
 
-            # Store the outbound response message and capture its database ID.
+        # LLM routing runs outside a database transaction.
+        decision, early_result = route_message(
+            body,
+            clinic_ctx,
+            conv_context,
+            active_router,
+        )
+
+        # Transaction 3: execute the decision and atomically persist the turn.
+        with conn.transaction(), conn.cursor() as cur:
+            turn_result = early_result
+            if turn_result is None:
+                if decision is None:
+                    raise ValueError("Router returned no decision or early turn result")
+                turn_result = execute_decision(
+                    conn,
+                    clinic_id,
+                    UUID(patient_id),
+                    clinic_ctx,
+                    conv_context,
+                    decision,
+                )
+
             cur.execute(
                 """
-                INSERT INTO messages (clinic_id, conversation_id, direction, body)
+                INSERT INTO messages
+                    (clinic_id, conversation_id, direction, body)
                 VALUES (%s, %s, 'OUTBOUND', %s)
                 RETURNING id
                 """,
-                (clinic_id, conversation_id, reply_text),
+                (clinic_id, conversation_id, turn_result.reply_text),
             )
             outbound_msg_id = cur.fetchone()[0]
 
-            # Queue delivery through the outbox in the same transaction.
             cur.execute(
                 """
                 INSERT INTO outbox
@@ -116,22 +146,29 @@ def process_next_job(conn: psycopg.Connection) -> bool:
                     phone_e164,
                     Jsonb(
                         {
-                            "body": reply_text,
+                            "body": turn_result.reply_text,
                             "message_id": str(outbound_msg_id),
                         }
                     ),
                 ),
             )
 
-            # Refresh conversation activity and mark the job as complete.
             cur.execute(
                 """
                 UPDATE conversations
-                SET updated_at = now()
+                SET state = %s,
+                    context_json = %s,
+                    updated_at = now()
                 WHERE clinic_id = %s AND id = %s
                 """,
-                (clinic_id, conversation_id),
+                (
+                    turn_result.next_state,
+                    Jsonb(turn_result.context_json),
+                    clinic_id,
+                    conversation_id,
+                ),
             )
+
             cur.execute(
                 """
                 UPDATE jobs
@@ -143,7 +180,6 @@ def process_next_job(conn: psycopg.Connection) -> bool:
 
         return True
     except Exception as exc:  # noqa: BLE001 - record failure and schedule retry.
-        # Retry after a short delay unless the configured attempt limit is reached.
         with conn.transaction(), conn.cursor() as cur:
             if attempts >= max_attempts:
                 cur.execute(
@@ -257,15 +293,17 @@ def dispatch_next_outbox(
 
     return True
 
+
 def run_forever() -> None:
     """Continuously process due jobs and dispatch pending outbox messages."""
     adapter = TwilioSandboxAdapter()
+    router = GeminiRouter()
 
     while True:
         try:
             with get_connection() as conn:
                 while True:
-                    did_job = process_next_job(conn)
+                    did_job = process_next_job(conn, router=router)
                     did_outbox = dispatch_next_outbox(conn, adapter)
                     if not did_job and not did_outbox:
                         time.sleep(0.5)
