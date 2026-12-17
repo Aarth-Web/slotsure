@@ -77,6 +77,7 @@ Resolve relative dates such as tomorrow, kal, or this Friday into exact YYYY-MM-
 Safety rules:
 - If the user asks for medical advice, symptoms triage, or a human, return intent escalate_human and confidence 1.0.
 - If the request is unclear or cannot be mapped confidently, return a low confidence below 0.8.
+- If the user sends a simple greeting (e.g. "Hi", "Hello", "Hey", "Namaste", "Good morning"), return intent "faq" with confidence 0.95 so the clinic sends its welcome info and timings.
 - When offered slots are present, interpret phrases such as "6 pm works" or "the second one" as book with preferred_time or slot_choice as appropriate.
 - Never invent providers, services, dates, times, or slot choices that are absent from the provided context."""
 
