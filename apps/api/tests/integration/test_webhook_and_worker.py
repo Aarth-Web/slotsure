@@ -337,3 +337,53 @@ def test_worker_skips_auto_reply_during_human_handoff(test_db, monkeypatch):
             (test_db["clinic_id"],),
         )
         assert cur.fetchone()[0] == 0
+
+
+def test_simulator_keeps_replies_local(test_db, monkeypatch):
+    monkeypatch.delenv("DESK_API_KEY", raising=False)
+    client = TestClient(app)
+    conn = test_db["conn"]
+    adapter = FakeChannelAdapter()
+    conversation_id = None
+    for body in ("Hi", "What are your hours?"):
+        response = client.post("/desk/simulator/send", json={"body": body})
+        assert response.status_code == 202
+        if conversation_id is None:
+            conversation_id = response.json()["conversation_id"]
+        assert response.json()["conversation_id"] == conversation_id
+        assert process_next_job(conn, router=FakeRouter())
+        assert not dispatch_next_outbox(conn, adapter)
+
+    assert adapter.sent == []
+    assert conn.execute("SELECT count(*) FROM outbox").fetchone() == (0,)
+    assert conn.execute(
+        "SELECT status, payload->>'channel' FROM jobs"
+    ).fetchall() == [("DONE", "web_simulator")] * 2
+    assert conn.execute(
+        "SELECT channel FROM conversations WHERE id = %s", (conversation_id,)
+    ).fetchone() == ("web_simulator",)
+    replies = conn.execute(
+        """
+        SELECT body, external_message_id FROM messages
+        WHERE conversation_id = %s AND direction = 'OUTBOUND'
+        """,
+        (conversation_id,),
+    ).fetchall()
+    assert len(replies) == 2
+    assert all("Test Clinic" in body and sid is None for body, sid in replies)
+
+
+def test_desk_key_and_simulator_input(test_db, monkeypatch):
+    monkeypatch.setenv("DESK_API_KEY", "desk-test")
+    client = TestClient(app)
+    url = "/desk/simulator/send"
+    headers = {"X-Desk-API-Key": "desk-test"}
+    for invalid in ({}, {"X-Desk-Key": ""}, {"X-Desk-API-Key": "wrong"}):
+        assert client.post(url, json={"body": "Hi"}, headers=invalid).status_code == 401
+    for invalid_body in ({"body": " "}, {"body": "Hi", "channel": "twilio_whatsapp"}):
+        assert client.post(url, json=invalid_body, headers=headers).status_code == 422
+    assert test_db["conn"].execute("SELECT count(*) FROM jobs").fetchone() == (0,)
+    assert client.post(url, json={"body": "Hi"}, headers=headers).status_code == 202
+    assert client.get("/health").status_code == 200
+    monkeypatch.setenv("DESK_API_KEY", "")
+    assert client.post(url, json={"body": "Hi"}).status_code == 202

@@ -1,3 +1,15 @@
 slotsure.duckdns.org {
-    reverse_proxy api:8000
+    @api path /health /webhooks/* /desk/*
+    handle @api {
+        reverse_proxy api:8000
+    }
+
+    handle {
+        # Optional: uncomment after generating a hash with `caddy hash-password`
+        # so random internet scanners can't hit the simulator and burn Gemini quota:
+        # basic_auth {
+        #     demo $2a$14$...
+        # }
+        reverse_proxy web:3000
+    }
 }
