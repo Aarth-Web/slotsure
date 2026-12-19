@@ -70,6 +70,7 @@ def process_next_job(
             patient_id = payload["patient_id"]
             phone_e164 = payload["phone_e164"]
             body = payload["body"]
+            channel = payload.get("channel", "twilio_whatsapp")
 
             cur.execute(
                 """
@@ -134,24 +135,25 @@ def process_next_job(
             )
             outbound_msg_id = cur.fetchone()[0]
 
-            cur.execute(
-                """
-                INSERT INTO outbox
-                    (clinic_id, conversation_id, channel, recipient, payload)
-                VALUES (%s, %s, 'twilio_whatsapp', %s, %s)
-                """,
-                (
-                    clinic_id,
-                    conversation_id,
-                    phone_e164,
-                    Jsonb(
-                        {
-                            "body": turn_result.reply_text,
-                            "message_id": str(outbound_msg_id),
-                        }
+            if channel == "twilio_whatsapp":
+                cur.execute(
+                    """
+                    INSERT INTO outbox
+                        (clinic_id, conversation_id, channel, recipient, payload)
+                    VALUES (%s, %s, 'twilio_whatsapp', %s, %s)
+                    """,
+                    (
+                        clinic_id,
+                        conversation_id,
+                        phone_e164,
+                        Jsonb(
+                            {
+                                "body": turn_result.reply_text,
+                                "message_id": str(outbound_msg_id),
+                            }
+                        ),
                     ),
-                ),
-            )
+                )
 
             cur.execute(
                 """

@@ -35,6 +35,18 @@ services:
       postgres:
         condition: service_healthy
 
+  web:
+    build:
+      context: ../apps/web
+    restart: unless-stopped
+    environment:
+      API_INTERNAL_URL: http://api:8000
+      DESK_API_KEY: ${DESK_API_KEY:-}
+    depends_on:
+      - api
+    expose:
+      - "3000"
+
   migrate:
     image: ghcr.io/amacneil/dbmate:latest
     profiles: ["tools"]
@@ -58,6 +70,7 @@ services:
       - caddy_config:/config
     depends_on:
       - api
+      - web
 
 volumes:
   pgdata:
